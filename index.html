@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Récap 2026 : envoie tes photos et vidéos</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap">
+<style>
+  :root { --fond:#e6f0fc; --texte:#14264d; --bleu:#2358dc; --doux:#4d6288; --rouge:#b3261e; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--fond); color:var(--texte); font:18px/1.4 "Bricolage Grotesque",system-ui,sans-serif; }
+  main { min-height:100vh; min-height:100svh; max-width:440px; margin:0 auto; padding:28px 24px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  h1 { font-size:clamp(32px,9.5vw,44px); line-height:1.04; letter-spacing:-.025em; font-weight:800; margin:0 0 28px; text-wrap:balance; }
+  #carre { position:relative; width:min(76vw,320px); aspect-ratio:1; border-radius:32px; overflow:hidden; background:var(--bleu); color:#fff;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  #carre:focus-within { outline:4px solid var(--texte); outline-offset:4px; }
+  #carre input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; font-size:0; }
+  #carre input:disabled { cursor:default; }
+  #signe { font-size:170px; line-height:.9; font-weight:400; }
+  #signe.nombre { font-size:72px; font-weight:800; line-height:1.1; }
+  #action { font-size:26px; font-weight:800; }
+  #message { min-height:52px; margin:22px 0 0; font-weight:600; }
+  #message.alerte { color:var(--rouge); }
+  #reessayer { font:inherit; font-weight:800; color:#fff; background:var(--texte); border:0; border-radius:12px; padding:13px 24px; margin-top:8px; cursor:pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="titre">Tes meilleures photos et vidéos de 2026</h1>
+  <div id="carre">
+    <span id="signe" aria-hidden="true">+</span>
+    <span id="action">Déposer</span>
+    <input type="file" id="fichiers" accept="image/*,video/*" multiple aria-label="Déposer des photos et vidéos">
+  </div>
+  <p id="message" role="status" aria-live="polite"></p>
+  <button id="reessayer" type="button" hidden>Réessayer</button>
+</main>
+<script>
+(function () {
+  var ADRESSE = 'https://script.google.com/macros/s/AKfycbzdYPVCkkt4V2vOzt-KIUCqz6yfAW_t3JbeNsXN_voYUPjo3nG-rmwilthDQh06oWOv/exec';
+  var MAX_OCTETS = 200 * 1024 * 1024, MORCEAU = 8 * 1024 * 1024;
+  var rates = [];
+  function el(id) { return document.getElementById(id); }
+  function dire(texte, alerte) { el('message').textContent = texte; el('message').className = alerte ? 'alerte' : ''; }
+  function pluriel(n) { return n + (n > 1 ? ' fichiers' : ' fichier'); }
+  function carre(signe, action, occupe) {
+    el('signe').textContent = signe; el('signe').className = occupe ? 'nombre' : '';
+    el('action').textContent = action; el('fichiers').disabled = occupe;
+  }
+
+  // Aucun en-tête personnalisé : sinon le navigateur bloque l'envoi (CORS)
+  function poster(m, reussi, echoue) {
+    fetch(ADRESSE, { method: 'POST', body: JSON.stringify(m), credentials: 'omit' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(reussi, echoue);
+  }
+
+  poster({ action: 'etat' }, function (r) {
+    if (!r || r.ouvert !== false) return;
+    el('titre').textContent = 'Les dépôts sont fermés, merci à tous !';
+    el('carre').hidden = true;
+  }, function () {});   // pas de réponse : le script refusera lui-même un dépôt fermé
+
+  function envoyerUn(f, avancer, suite) {
+    var essai = 1, jeton = null;
+    function rate(message, relancer) {
+      if (essai >= 4) { suite(message); return; }
+      setTimeout(relancer, 1500 * essai++);
+    }
+    function appeler(m, relancer) {
+      poster(m, function (r) {
+        if (!r || !r.ok) { if (r && r.definitif) suite(r.message, true); else rate('Réessaie dans un instant.', relancer); return; }
+        if (r.fini) { avancer(f.size); suite(null); return; }
+        if (!m.reprise) essai = 1;
+        jeton = r.jeton; morceau(r.suivant);
+      }, function () { rate('Vérifie ta connexion.', relancer); });
+    }
+    function reprendre() { appeler({ jeton: jeton, reprise: true }, reprendre); }
+    function morceau(debut) {
+      avancer(debut);
+      var lecteur = new FileReader();
+      lecteur.onerror = function () { suite('Fichier illisible.', true); };
+      lecteur.onload = function () {
+        var m = { donnees: String(lecteur.result).split(',')[1] || '', debut: debut };
+        if (jeton) m.jeton = jeton;
+        else { m.nom = f.name; m.taille = f.size; }
+        appeler(m, jeton ? reprendre : function () { morceau(0); });
+      };
+      lecteur.readAsDataURL(f.slice(debut, debut + MORCEAU));
+    }
+    morceau(0);
+  }
+
+  function envoyer(liste, refuses, raison) {
+    var i = 0, recus = 0, fait = 0, total = liste.reduce(function (t, f) { return t + f.size; }, 0) || 1;
+    rates = []; el('reessayer').hidden = true;
+    (function suivant() {
+      if (i < liste.length) {
+        var f = liste[i++];
+        dire('Fichier ' + i + ' sur ' + liste.length + '. Garde cette page ouverte.');
+        envoyerUn(f, function (octets) { carre(Math.floor(100 * (fait + octets) / total) + ' %', 'Envoi…', true); },
+          function (erreur, definitif) {
+            fait += f.size;
+            if (!erreur) recus++;
+            else { raison = erreur; if (definitif) refuses++; else rates.push(f); }
+            suivant();
+          });
+        return;
+      }
+      carre('+', recus ? 'En déposer d’autres' : 'Déposer', false);
+      var echecs = refuses + rates.length;
+      if (echecs) dire((recus ? pluriel(recus) + (recus > 1 ? ' reçus. ' : ' reçu. ') : '') + pluriel(echecs) + ' non envoyé' + (echecs > 1 ? 's' : '') + '. ' + raison, true);
+      else dire('C’est reçu, merci ! (' + pluriel(recus) + ')');
+      el('reessayer').hidden = !rates.length;
+    })();
+  }
+
+  el('fichiers').onchange = function () {
+    var tous = Array.prototype.slice.call(this.files);
+    this.value = '';
+    if (!tous.length) return;
+    var bons = tous.filter(function (f) { return f.size <= MAX_OCTETS; });
+    envoyer(bons, tous.length - bons.length, 'Maximum 200 Mo par fichier.');
+  };
+  el('reessayer').onclick = function () { envoyer(rates, 0, ''); };
+})();
+</script>
+</body>
+</html>
