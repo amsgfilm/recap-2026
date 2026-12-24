@@ -41,7 +41,7 @@
 <script>
 (function () {
   var ADRESSE = 'https://script.google.com/macros/s/AKfycbzdYPVCkkt4V2vOzt-KIUCqz6yfAW_t3JbeNsXN_voYUPjo3nG-rmwilthDQh06oWOv/exec';
-  var MAX_OCTETS = 200 * 1024 * 1024, MORCEAU = 8 * 1024 * 1024;
+  var MAX_OCTETS = 200 * 1024 * 1024, MORCEAU = 8 * 1024 * 1024, EN_MEME_TEMPS = 3;
   var rates = [];
   function el(id) { return document.getElementById(id); }
   function dire(texte, alerte) { el('message').textContent = texte; el('message').className = alerte ? 'alerte' : ''; }
@@ -64,58 +64,77 @@
     el('carre').hidden = true;
   }, function () {});   // pas de réponse : le script refusera lui-même un dépôt fermé
 
+  // Le script autorise l'envoi, puis le fichier part directement dans Google Drive
   function envoyerUn(f, avancer, suite) {
-    var essai = 1, jeton = null;
+    var essai = 1, adresse = null;
     function rate(message, relancer) {
       if (essai >= 4) { suite(message); return; }
       setTimeout(relancer, 1500 * essai++);
     }
-    function appeler(m, relancer) {
-      poster(m, function (r) {
-        if (!r || !r.ok) { if (r && r.definitif) suite(r.message, true); else rate('Réessaie dans un instant.', relancer); return; }
-        if (r.fini) { avancer(f.size); suite(null); return; }
-        if (!m.reprise) essai = 1;
-        jeton = r.jeton; morceau(r.suivant);
-      }, function () { rate('Vérifie ta connexion.', relancer); });
-    }
-    function reprendre() { appeler({ jeton: jeton, reprise: true }, reprendre); }
-    function morceau(debut) {
-      avancer(debut);
+    function ouvrir() {
+      avancer(0);
       var lecteur = new FileReader();
       lecteur.onerror = function () { suite('Fichier illisible.', true); };
       lecteur.onload = function () {
-        var m = { donnees: String(lecteur.result).split(',')[1] || '', debut: debut };
-        if (jeton) m.jeton = jeton;
-        else { m.nom = f.name; m.taille = f.size; }
-        appeler(m, jeton ? reprendre : function () { morceau(0); });
+        poster({ nom: f.name, taille: f.size, entete: String(lecteur.result).split(',')[1] || '' }, function (r) {
+          if (r && r.definitif) { suite(r.message, true); return; }
+          if (!r || !r.ok || !r.adresse) { rate('Réessaie dans un instant.', ouvrir); return; }
+          adresse = r.adresse; morceau(0);
+        }, function () { rate('Vérifie ta connexion.', ouvrir); });
       };
-      lecteur.readAsDataURL(f.slice(debut, debut + MORCEAU));
+      lecteur.readAsDataURL(f.slice(0, 64));
     }
-    morceau(0);
+    function morceau(debut) { mettre(debut, f.slice(debut, debut + MORCEAU)); }
+    function reprendre() { mettre(0, null); }   // après une coupure : où en était-on ?
+    function mettre(debut, corps) {
+      var x = new XMLHttpRequest();
+      x.open('PUT', adresse);
+      x.timeout = 120000;
+      x.setRequestHeader('Content-Range', 'bytes ' + (corps ? debut + '-' + (debut + corps.size - 1) : '*') + '/' + f.size);
+      if (corps) x.upload.onprogress = function (e) { avancer(Math.min(debut + e.loaded, f.size)); };
+      x.onerror = x.ontimeout = function () { rate('Vérifie ta connexion.', reprendre); };
+      x.onload = function () {
+        if (x.status === 200 || x.status === 201) { avancer(f.size); suite(null); return; }
+        if (x.status === 404 || x.status === 410) { rate('Réessaie dans un instant.', ouvrir); return; }
+        if (x.status !== 308) { rate('Réessaie dans un instant.', reprendre); return; }
+        var recu = x.getResponseHeader('Range'), suivant = recu ? Number(recu.split('-')[1]) + 1 : 0;
+        if (corps && suivant <= debut) { rate('Réessaie dans un instant.', reprendre); return; }
+        if (corps) essai = 1;
+        morceau(suivant);
+      };
+      x.send(corps);
+    }
+    ouvrir();
   }
 
   function envoyer(liste, refuses, raison) {
-    var i = 0, recus = 0, fait = 0, total = liste.reduce(function (t, f) { return t + f.size; }, 0) || 1;
+    var i = 0, finis = 0, recus = 0, total = liste.reduce(function (t, f) { return t + f.size; }, 0) || 1;
+    var partis = liste.map(function () { return 0; });
     rates = []; el('reessayer').hidden = true;
-    (function suivant() {
-      if (i < liste.length) {
-        var f = liste[i++];
-        dire('Fichier ' + i + ' sur ' + liste.length + '. Garde cette page ouverte.');
-        envoyerUn(f, function (octets) { carre(Math.floor(100 * (fait + octets) / total) + ' %', 'Envoi…', true); },
-          function (erreur, definitif) {
-            fait += f.size;
-            if (!erreur) recus++;
-            else { raison = erreur; if (definitif) refuses++; else rates.push(f); }
-            suivant();
-          });
-        return;
-      }
+    function avancement() {
+      carre(Math.floor(100 * partis.reduce(function (t, o) { return t + o; }, 0) / total) + ' %', 'Envoi…', true);
+      dire('Fichier ' + Math.min(finis + 1, liste.length) + ' sur ' + liste.length + '. Garde cette page ouverte.');
+    }
+    function lancer() {
+      if (i >= liste.length) return;
+      var n = i++, f = liste[n];
+      envoyerUn(f, function (octets) { partis[n] = octets; avancement(); },
+        function (erreur, definitif) {
+          partis[n] = f.size; finis++;
+          if (!erreur) recus++;
+          else { raison = erreur; if (definitif) refuses++; else rates.push(f); }
+          if (finis === liste.length) terminer(); else { avancement(); lancer(); }
+        });
+    }
+    function terminer() {
       carre('+', recus ? 'En déposer d’autres' : 'Déposer', false);
       var echecs = refuses + rates.length;
       if (echecs) dire((recus ? pluriel(recus) + (recus > 1 ? ' reçus. ' : ' reçu. ') : '') + pluriel(echecs) + ' non envoyé' + (echecs > 1 ? 's' : '') + '. ' + raison, true);
       else dire('C’est reçu, merci ! (' + pluriel(recus) + ')');
       el('reessayer').hidden = !rates.length;
-    })();
+    }
+    if (!liste.length) terminer();
+    for (var k = 0; k < EN_MEME_TEMPS; k++) lancer();
   }
 
   el('fichiers').onchange = function () {
