@@ -54,7 +54,7 @@
 <script>
 (function () {
   var ADRESSE = 'https://script.google.com/macros/s/AKfycbzdYPVCkkt4V2vOzt-KIUCqz6yfAW_t3JbeNsXN_voYUPjo3nG-rmwilthDQh06oWOv/exec';
-  var MAX_OCTETS = 200 * 1024 * 1024, MORCEAU = 8 * 1024 * 1024, EN_MEME_TEMPS = 3;
+  var MAX_OCTETS = 200 * 1024 * 1024, MORCEAU = 8 * 1024 * 1024, GROUPE = 25, EN_MEME_TEMPS = 6;
   var rates = [], retour;
   function el(id) { return document.getElementById(id); }
   function dire(texte, alerte) { el('message').textContent = texte; el('message').className = alerte ? 'alerte' : ''; }
@@ -84,24 +84,28 @@
   }, function () {});   // pas de réponse : le script refusera lui-même un dépôt fermé
 
   // Le script autorise l'envoi, puis le fichier part directement dans Google Drive
-  function envoyerUn(f, avancer, suite) {
-    var essai = 1, adresse = null;
+  function lireEntete(f, suite) {
+    var lecteur = new FileReader();
+    lecteur.onerror = function () { suite({ nom: f.name, taille: f.size, entete: '' }); };
+    lecteur.onload = function () { suite({ nom: f.name, taille: f.size, entete: String(lecteur.result).split(',')[1] || '' }); };
+    lecteur.readAsDataURL(f.slice(0, 64));
+  }
+
+  function envoyerUn(f, adresse, avancer, suite) {
+    var essai = 1;
     function rate(message, relancer) {
       if (essai >= 4) { suite(message); return; }
       setTimeout(relancer, 1500 * essai++);
     }
     function ouvrir() {
       avancer(0);
-      var lecteur = new FileReader();
-      lecteur.onerror = function () { suite('Fichier illisible.', true); };
-      lecteur.onload = function () {
-        poster({ nom: f.name, taille: f.size, entete: String(lecteur.result).split(',')[1] || '' }, function (r) {
+      lireEntete(f, function (m) {
+        poster(m, function (r) {
           if (r && r.definitif) { suite(r.message, true); return; }
           if (!r || !r.ok || !r.adresse) { rate('Réessaie dans un instant.', ouvrir); return; }
           adresse = r.adresse; morceau(0);
         }, function () { rate('Vérifie ta connexion.', ouvrir); });
-      };
-      lecteur.readAsDataURL(f.slice(0, 64));
+      });
     }
     function morceau(debut) { mettre(debut, f.slice(debut, debut + MORCEAU)); }
     function reprendre() { mettre(0, null); }   // après une coupure : où en était-on ?
@@ -123,27 +127,54 @@
       };
       x.send(corps);
     }
-    ouvrir();
+    if (adresse) morceau(0); else ouvrir();
   }
 
   function envoyer(liste, refuses, raison) {
-    var i = 0, finis = 0, recus = 0, total = liste.reduce(function (t, f) { return t + f.size; }, 0) || 1;
+    var prets = [], charge = 0, finis = 0, recus = 0, total = liste.reduce(function (t, f) { return t + f.size; }, 0) || 1;
     var partis = liste.map(function () { return 0; });
     rates = []; el('reessayer').hidden = true;
     function avancement() {
       carre(Math.floor(100 * partis.reduce(function (t, o) { return t + o; }, 0) / total) + ' %', 'Envoi…', true);
       dire('Fichier ' + Math.min(finis + 1, liste.length) + ' sur ' + liste.length + '. Garde cette page ouverte.');
     }
-    function lancer() {
-      if (i >= liste.length) return;
-      var n = i++, f = liste[n];
-      envoyerUn(f, function (octets) { partis[n] = octets; avancement(); },
-        function (erreur, definitif) {
-          partis[n] = f.size; finis++;
-          if (!erreur) recus++;
-          else { raison = erreur; if (definitif) refuses++; else rates.push(f); }
-          if (finis === liste.length) terminer(); else { avancement(); lancer(); }
+    // Une seule demande d'autorisation pour tout un groupe de fichiers
+    function autoriser(groupe, essai) {
+      var entetes = [], lus = 0;
+      function encore(message) {
+        if (essai >= 4) groupe.forEach(function (n) { fini(n, message); });
+        else setTimeout(function () { autoriser(groupe, essai + 1); }, 1500 * essai);
+      }
+      groupe.forEach(function (n, k) {
+        lireEntete(liste[n], function (m) {
+          entetes[k] = m;
+          if (++lus < groupe.length) return;
+          poster({ fichiers: entetes }, function (r) {
+            if (!r || !r.ok || !r.reponses) { encore('Réessaie dans un instant.'); return; }
+            groupe.forEach(function (n, k) {
+              var a = r.reponses[k] || {};
+              if (a.definitif) fini(n, a.message, true); else prets.push({ n: n, adresse: a.adresse });
+            });
+            lancer();
+          }, function () { encore('Vérifie ta connexion.'); });
         });
+      });
+    }
+    // Jusqu'à 6 petits fichiers à la fois ; un gros compte pour deux
+    function lancer() {
+      while (prets.length && charge < EN_MEME_TEMPS) demarrer(prets.shift());
+    }
+    function demarrer(p) {
+      var f = liste[p.n], poids = f.size > MORCEAU ? 2 : 1;
+      charge += poids;
+      envoyerUn(f, p.adresse, function (octets) { partis[p.n] = octets; avancement(); },
+        function (erreur, definitif) { charge -= poids; fini(p.n, erreur, definitif); lancer(); });
+    }
+    function fini(n, erreur, definitif) {
+      partis[n] = liste[n].size; finis++;
+      if (!erreur) recus++;
+      else { raison = erreur; if (definitif) refuses++; else rates.push(liste[n]); }
+      if (finis === liste.length) terminer(); else avancement();
     }
     function terminer() {
       carre('+', recus ? 'En déposer d’autres' : 'Déposer', false);
@@ -152,8 +183,10 @@
       else { dire('C’est reçu, merci ! (' + pluriel(recus) + ')'); feter(); }
       el('reessayer').hidden = !rates.length;
     }
-    if (!liste.length) terminer();
-    for (var k = 0; k < EN_MEME_TEMPS; k++) lancer();
+    if (!liste.length) { terminer(); return; }
+    avancement();
+    var numeros = liste.map(function (f, n) { return n; });
+    while (numeros.length) autoriser(numeros.splice(0, GROUPE), 1);
   }
 
   el('fichiers').onchange = function () {
