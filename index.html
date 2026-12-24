@@ -7,7 +7,7 @@
 <title>Récap 2026 : envoie tes photos et vidéos</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap">
 <style>
-  :root { --fond:#e6f0fc; --texte:#14264d; --bleu:#2358dc; --doux:#4d6288; --rouge:#b3261e; }
+  :root { --fond:#e6f0fc; --texte:#14264d; --bleu:#2358dc; --doux:#4d6288; --rouge:#b3261e; --vert:#15803d; }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
   body { margin:0; background:var(--fond); color:var(--texte); font:18px/1.4 "Bricolage Grotesque",system-ui,sans-serif; }
@@ -22,8 +22,20 @@
   #signe { font-size:170px; line-height:.9; font-weight:400; }
   #signe.nombre { font-size:72px; font-weight:800; line-height:1.1; }
   #action { font-size:26px; font-weight:800; }
+  /* Tout est reçu : le carré devient vert et la coche se dessine */
+  #carre { transition:background .35s; }
+  #carre.bon { background:var(--vert); animation:rebond .55s ease-out, halo .9s ease-out; }
+  #carre.bon #signe { display:none; }
+  #coche { display:none; width:56%; margin-bottom:6px; fill:none; stroke:#fff; stroke-width:5; stroke-linecap:round; stroke-linejoin:round; }
+  #carre.bon #coche { display:block; }
+  #coche path { stroke-dasharray:1; stroke-dashoffset:1; animation:trace .5s .2s ease-out forwards; }
+  @keyframes trace { to { stroke-dashoffset:0; } }
+  @keyframes rebond { 0% { transform:scale(.94); } 55% { transform:scale(1.05); } 100% { transform:scale(1); } }
+  @keyframes halo { from { box-shadow:0 0 0 0 rgba(21,128,61,.5); } to { box-shadow:0 0 0 36px rgba(21,128,61,0); } }
+  @media (prefers-reduced-motion:reduce) { #carre.bon { animation:none; } #coche path { animation:none; stroke-dashoffset:0; } }
   #message { min-height:52px; margin:22px 0 0; font-weight:600; }
   #message.alerte { color:var(--rouge); }
+  #message.bien { color:var(--vert); }
   #reessayer { font:inherit; font-weight:800; color:#fff; background:var(--texte); border:0; border-radius:12px; padding:13px 24px; margin-top:8px; cursor:pointer; }
 </style>
 </head>
@@ -32,6 +44,7 @@
   <h1 id="titre">Tes meilleures photos et vidéos de 2026</h1>
   <div id="carre">
     <span id="signe" aria-hidden="true">+</span>
+    <svg id="coche" viewBox="0 0 52 52" aria-hidden="true"><path pathLength="1" d="M12 27l10 10 19-21"/></svg>
     <span id="action">Déposer</span>
     <input type="file" id="fichiers" accept="image/*,video/*" multiple aria-label="Déposer des photos et vidéos">
   </div>
@@ -42,13 +55,19 @@
 (function () {
   var ADRESSE = 'https://script.google.com/macros/s/AKfycbzdYPVCkkt4V2vOzt-KIUCqz6yfAW_t3JbeNsXN_voYUPjo3nG-rmwilthDQh06oWOv/exec';
   var MAX_OCTETS = 200 * 1024 * 1024, MORCEAU = 8 * 1024 * 1024, EN_MEME_TEMPS = 3;
-  var rates = [];
+  var rates = [], retour;
   function el(id) { return document.getElementById(id); }
   function dire(texte, alerte) { el('message').textContent = texte; el('message').className = alerte ? 'alerte' : ''; }
   function pluriel(n) { return n + (n > 1 ? ' fichiers' : ' fichier'); }
   function carre(signe, action, occupe) {
+    clearTimeout(retour); el('carre').className = '';
     el('signe').textContent = signe; el('signe').className = occupe ? 'nombre' : '';
     el('action').textContent = action; el('fichiers').disabled = occupe;
+  }
+
+  function feter() {
+    el('carre').className = 'bon'; el('action').textContent = 'C’est bon, 100 %'; el('message').className = 'bien';
+    retour = setTimeout(function () { carre('+', 'En déposer d’autres', false); }, 5000);
   }
 
   // Aucun en-tête personnalisé : sinon le navigateur bloque l'envoi (CORS)
@@ -130,7 +149,7 @@
       carre('+', recus ? 'En déposer d’autres' : 'Déposer', false);
       var echecs = refuses + rates.length;
       if (echecs) dire((recus ? pluriel(recus) + (recus > 1 ? ' reçus. ' : ' reçu. ') : '') + pluriel(echecs) + ' non envoyé' + (echecs > 1 ? 's' : '') + '. ' + raison, true);
-      else dire('C’est reçu, merci ! (' + pluriel(recus) + ')');
+      else { dire('C’est reçu, merci ! (' + pluriel(recus) + ')'); feter(); }
       el('reessayer').hidden = !rates.length;
     }
     if (!liste.length) terminer();
